@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .policy import Blocked, require, sha
+from .policy import AUTOMATION_OWNERS, Blocked, require, sha
 
 
 class OcaVerificationBlocked(Blocked):
@@ -109,7 +109,7 @@ class GitHub:
         access = self.repo("/collaborators/" + urllib.parse.quote(login, safe="") + "/permission")
         return access.get("role_name") in ("write", "maintain", "admin")
 
-    def reviewed(self, pr, require_approval=True):
+    def reviewed(self, pr, require_approval=True, *, automation=False):
         """Check approval of the current PR head and outstanding review objections."""
         head = sha(pr['head']['sha'])
         owner, name = self.policy["repository"].split("/")
@@ -129,15 +129,21 @@ class GitHub:
         for review in self.pages(f'/pulls/{pr["number"]}/reviews'):
             if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
                 latest[review["user"]["login"]] = review
-        approved = False
+        approvers = set()
         for login, review in latest.items():
             if review["state"] not in ("APPROVED", "CHANGES_REQUESTED"):
                 continue
             if not self.can_integrate(login):
                 continue
             require(review["state"] != "CHANGES_REQUESTED", "A reviewer with Write, Maintain, or Admin access has requested changes")
-            approved |= review["commit_id"] == head
-        require(not require_approval or approved,
+            if review["commit_id"] == head:
+                approvers.add(login.lower())
+        if automation:
+            approvers.discard(pr["user"]["login"].lower())
+            owners = ", ".join("@" + login for login in AUTOMATION_OWNERS)
+            require(any(login.lower() in approvers for login in AUTOMATION_OWNERS),
+                    f"PR #{pr['number']} changes trusted automation. Current-head approval required from one of {owners}.")
+        require(not require_approval or approvers,
                 "Current-head approval from a collaborator with Write, Maintain, or Admin access is missing")
 
     def oca(self, pr):

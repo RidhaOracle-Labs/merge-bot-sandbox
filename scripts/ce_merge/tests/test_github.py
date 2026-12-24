@@ -66,6 +66,19 @@ class ReviewTests(unittest.TestCase):
             raise AssertionError(payload["query"])
         return {"data": {"repository": {"pullRequest": value}}}
 
+    def test_automation_requires_an_independent_current_owner_review(self):
+        with self.assertRaisesRegex(Blocked, '@RidhaOracle'):
+            self.api.reviewed(self.pr, automation=True)
+        self.reviews[0]['user']['login'] = 'ridhaoracle'
+        self.api.reviewed(self.pr, automation=True)
+        self.pr['user']['login'] = 'RidhaOracle'
+        with self.assertRaisesRegex(Blocked, '@RidhaOracle'):
+            self.api.reviewed(self.pr, automation=True)
+        self.pr['user']['login'] = 'contributor'
+        self.reviews[0]['commit_id'] = 'a' * 40
+        with self.assertRaisesRegex(Blocked, '@RidhaOracle'):
+            self.api.reviewed(self.pr, automation=True)
+
     def test_current_maintainer_review_passes_without_codeowners(self):
         self.api.reviewed(self.pr)
         self.api.oca(self.pr)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .git import MergeConflict, PublicGraph
 from .github import GitHub, OcaVerificationBlocked, authorization_identity
-from .policy import Blocked, require, load, sha
+from .policy import AUTOMATION_PATHS, Blocked, require, load, sha
 from .recovery import record_recovery
 
 
@@ -79,6 +79,12 @@ def source(github, policy, number, identity=None):
     body = re.sub(r'<!--.*?-->', '', pr.get('body') or '', flags=re.S)
     require(not re.search(r'^\s*(?:Resolution-PR|Merge-Through|Merge-Reason|Upmerge[^:]*|Backport[^:]*):',
                           body, re.M | re.I), 'Remove obsolete merge metadata; this pipeline uses only the fixed branch chain')
+    check_oca(github, policy, pr)
+    github.reviewed(pr)
+    return pr
+
+
+def check_oca(github, policy, pr):
     try:
         github.oca(pr)
     except OcaVerificationBlocked as error:
@@ -90,8 +96,6 @@ def source(github, policy, number, identity=None):
         except (Blocked, ConnectionError) as report_error:
             logging.warning("Could not report the OCA blocker on the PR: %s", report_error)
         raise
-    github.reviewed(pr)
-    return pr
 
 
 def authorize(github, policy, event):
@@ -125,9 +129,29 @@ def reviewed_resolution(github, policy, number):
             f'Resolution PR #{number} targets another repository')
     require(pr['state'] == 'open' and not pr['draft'],
             f'Resolution PR #{number} must be open and ready for review')
+    check_oca(github, policy, pr)
     github.reviewed(pr)
     return dict(number=number, branch=pr['base']['ref'], head=sha(pr['head']['sha']),
                 identity=authorization_identity(pr))
+
+
+def check_automation(graph, github, source_pr, steps, resolutions):
+    # Compare the actual trees, including deletes, moves and conflict resolutions.
+    # A generated forward merge carries the most recent reviewed PR forward.
+    responsible = None
+    checked = set()
+    for step in steps:
+        responsible = resolutions.get(step['branch'], responsible)
+        number = responsible['number'] if responsible else source_pr['number']
+        if number in checked:
+            continue
+        if graph.run('diff', '--no-renames', '--name-only', '-z', sha(step['base_sha']),
+                     sha(step['after']), '--', *AUTOMATION_PATHS):
+            pr = github.pull(number) if responsible else source_pr
+            if responsible:
+                require(authorization_identity(pr) == responsible['identity'], 'Resolution changed during review')
+            github.reviewed(pr, automation=True)
+            checked.add(number)
 
 
 def build_candidates(graph, github, number, head, steps, resolutions, directory, null_merge):
@@ -200,6 +224,7 @@ def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
         steps = [{'branch': b, 'base_sha': heads[b]} for b in affected]
         build_candidates(graph, github, number, pr['head']['sha'], steps, resolutions, directory, null_merge)
         require(steps[0]['tree'] != graph.tree(steps[0]['base_sha']), 'Source has no changes')
+        check_automation(graph, github, pr, steps, resolutions)
         graph.export_candidates(steps, directory / 'candidates.bundle')
     for step in steps:
         step['suites'] = policy.get('ci_suites', {}).get(step['branch'], SUITES)
@@ -240,6 +265,7 @@ def publish(github, policy, plan, directory):
                     and github.resolution_source(resolution['number']) in (None, plan['pr'])
                     and reviewed_resolution(github, policy, resolution['number']) == resolution,
                     f'Resolution PR #{resolution["number"]} changed; start a new run')
+        check_automation(graph, github, pr, steps, {r['branch']: r for r in plan['resolutions']})
         require(github.can_integrate(plan['actor']), 'Integration maintainer no longer has access')
         moved = []
         affected = set()

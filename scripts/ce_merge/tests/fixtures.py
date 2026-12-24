@@ -47,6 +47,8 @@ class FakeGitHub:
         self.case = case
         self.approved = True
         self.oca_ok = True
+        self.unverified = set()
+        self.owner_reviews = set()
         self.authorized = True
         self.changed_rules = False
         self.missing_review = set()
@@ -75,14 +77,16 @@ class FakeGitHub:
     def can_integrate(self, actor):
         return actor == "owner" and self.authorized
 
-    def reviewed(self, pr, require_approval=True):
+    def reviewed(self, pr, require_approval=True, *, automation=False):
+        if automation and pr['number'] not in self.owner_reviews:
+            raise Blocked("Automation review missing")
         if pr["number"] in self.requested_changes:
             raise Blocked("A reviewer requested changes")
         if require_approval and (not self.approved or pr["number"] in self.missing_review):
             raise Blocked("Missing current maintainer review")
 
     def oca(self, pr):
-        if not self.oca_ok:
+        if not self.oca_ok or pr['number'] in self.unverified:
             raise Blocked("OCA missing")
 
     def status(self, *args, **kwargs):

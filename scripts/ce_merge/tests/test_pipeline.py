@@ -445,6 +445,44 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.remote_git('show', '-s', '--format=%P', third['after']).split(),
                          [target, resolved])
 
+    def test_resolution_oca_required_before_and_after_ci(self):
+        _, _, target = self.resolution_pull()
+        self.api.unverified.add(2)
+        with self.assertRaisesRegex(Blocked, 'OCA missing'):
+            self.plan(2)
+        self.api.unverified.clear()
+        plan = self.plan(2)
+        self.api.unverified.add(2)
+        with self.assertRaisesRegex(Blocked, 'OCA missing'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('innovation'), target)
+
+    def test_automation_owner_required_before_and_after_ci(self):
+        head = self.repo.commit('.github/workflows/test.yml', 'name: test')
+        self.repo.git('push', str(self.remote), 'HEAD:refs/pull/1/head')
+        self.api.pulls[1]['head']['sha'] = head
+        with self.assertRaisesRegex(Blocked, 'Automation review missing'):
+            self.plan()
+        self.api.owner_reviews.add(1)
+        plan = self.plan()
+        self.api.owner_reviews.clear()
+        with self.assertRaisesRegex(Blocked, 'Automation review missing'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('lts'), self.repo.base)
+
+    def test_resolution_cannot_add_unreviewed_automation(self):
+        _, _, target = self.resolution_pull()
+        self.repo.commit('scripts/ce_merge/pipeline.py', '# change')
+        tree = self.repo.git('rev-parse', 'HEAD^{tree}')
+        head = self.repo.git('commit-tree', tree, '-p', target, '-p', self.head, '-m', 'Resolve')
+        self.repo.git('push', str(self.remote), f'+{head}:refs/pull/2/head')
+        self.api.pulls[2]['head']['sha'] = head
+        self.api.owner_reviews.add(1)
+        with self.assertRaisesRegex(Blocked, 'Automation review missing'):
+            self.plan(2)
+        self.api.owner_reviews.add(2)
+        self.plan(2)
+
     def test_resolution_cannot_publish_independently_even_after_source_closes(self):
         _, resolved, target = self.resolution_pull()
         for state in ('open', 'closed'):
