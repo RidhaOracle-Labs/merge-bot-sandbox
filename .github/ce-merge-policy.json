@@ -1,0 +1,14 @@
+{
+  "repository": "RidhaOracle-Labs/merge-bot-sandbox",
+  "branches": [
+    "trunk"
+  ],
+  "oca_label": "Sandbox OCA Verified",
+  "forbidden_paths": [
+    "internal",
+    "internal-sec"
+  ],
+  "forbidden_metadata_patterns": [],
+  "bot_user_id": 41898282,
+  "ci_suites": {}
+}

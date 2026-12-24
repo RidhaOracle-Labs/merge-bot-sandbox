@@ -1,43 +1,106 @@
-name: Publish pinned synthetic PR
+# Copyright (c) 2026, Oracle and/or its affiliates.
+name: Merge Bot
 on:
   issue_comment:
     types: [created]
 permissions: {}
+concurrency:
+  group: ce-merge-pr-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+  queue: max
 jobs:
-  publish:
-    if: github.event.issue.pull_request && github.event.issue.number == 1 && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
+  prepare:
+    if: github.event.issue.pull_request && (github.event.comment.body == '/integrate' || startsWith(github.event.comment.body, '/integrate '))
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    environment: publish-test
     permissions:
-      id-token: write
+      contents: read
+      pull-requests: read
+      issues: write
+    outputs:
+      versions: ${{ steps.prepare.outputs.versions }}
+      artifact: ${{ steps.candidates.outputs.artifact-id }}
     steps:
-      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        id: app
+      - &automation
+        name: Check out trusted automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ce_merge
+            .github/ce-merge-policy.json
+          sparse-checkout-cone-mode: false
+      - id: prepare
+        name: Prepare every affected version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ce_merge.pipeline prepare
+      - id: candidates
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: merge-candidates
+          path: pipeline/
+          retention-days: 1
+      - id: conflict
+        name: Upload the proposed commit for conflict resolution
+        if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/conflict.bundle') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: merge-conflict
+          path: pipeline/conflict.bundle
+          retention-days: 7
+          overwrite: true
+      - name: Post merge recovery on the original PR
+        if: failure() && steps.prepare.outcome == 'failure' && hashFiles('pipeline/recovery.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CE_CONFLICT_ARTIFACT_URL: ${{ steps.conflict.outputs.artifact-url }}
+        run: python3 -m scripts.ce_merge.recovery
+  tests:
+    needs: prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.prepare.outputs.versions) }}
+    uses: ./.github/workflows/merge-version-tests.yml
+    with:
+      artifact: ${{ needs.prepare.outputs.artifact }}
+      branch: ${{ matrix.version.branch }}
+      candidate: ${{ matrix.version.after }}
+      base: ${{ matrix.version.base_sha }}
+      tree: ${{ matrix.version.tree }}
+      suites: ${{ toJSON(matrix.version.suites) }}
+  merge:
+    needs: [prepare, tests]
+    concurrency:
+      group: ce-merge-publish-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+      statuses: write
+      id-token: write
+    environment: publish-test
+    steps:
+      - *automation
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: pipeline
+      - name: Request a repository-scoped publication token via OIDC
+        id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           permission-contents: write
-      - name: Verify installation scope
+      - name: Publish the tested versions atomically
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          set -eu
-          test "$(gh api installation/repositories --jq '.total_count')" = 1
-          test "$(gh api installation/repositories --jq '.repositories[0].full_name')" = "$GITHUB_REPOSITORY"
-      - name: Merge only the reviewed synthetic commit into trunk
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          EXPECTED: 78528463e687fc6557b7b92f7012f4c9c1a10a73
-        run: |
-          set -eu
-          test "$GITHUB_REF" = refs/heads/trunk
-          git init --bare trial.git
-          cd trial.git
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git fetch origin refs/heads/trunk refs/pull/1/head:refs/heads/candidate
-          test "$(git rev-parse candidate)" = "$EXPECTED"
-          test "$(git rev-parse origin/trunk)" = "$GITHUB_SHA"
-          if git merge-base --is-ancestor "$EXPECTED" "$GITHUB_SHA"; then exit 1; fi
-          git -c user.name='ridhaoracle-labs-merge-trial[bot]' -c user.email='ridhaoracle-labs-merge-trial[bot]@users.noreply.github.com' commit-tree "$(git merge-tree --write-tree "$GITHUB_SHA" "$EXPECTED")" -p "$GITHUB_SHA" -p "$EXPECTED" -m "Merge synthetic PR #1" > result
-          gh auth setup-git
-          git push origin "$(cat result):refs/heads/trunk"
+          CE_PUBLISH_TOKEN: ${{ steps.publisher.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ce_merge.pipeline publish

@@ -1,3 +1,5 @@
-# GitHub App merge trial
+# Sandbox for /integrate authorization
 
-Only the designated workflow on trunk in the publish-test environment should receive a Contents write token. Both workflows use the same action and environment. Only the repository owner's exact /integrate command on a pull request starts the checks. No pull request code runs. Only the pinned sample commit on PR #1 can be merged.
+The live pipeline requires an authorized command, sandbox-only OCA label, real current-head approval and a synthetic candidate check. Publication uses a federated GitHub App. Only trunk is a live target. Sandbox labels do not certify any contributor agreement.
+
+The simulation workflow runs the authorization suite against disposable Git repositories with simulated reviews. It has no publication token. The control workflow is the original PR #1 negative authentication test.

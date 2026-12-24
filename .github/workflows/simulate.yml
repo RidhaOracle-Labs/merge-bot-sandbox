@@ -1,0 +1,21 @@
+name: Simulated authorization and atomic Git publication
+on:
+  push:
+    branches: [trunk]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up disposable four-version fixtures and run authorization tests
+        run: |
+          cp test-policy.json .github/ce-merge-policy.json
+          for name in pr-build mtr clang-format; do
+            echo '# synthetic baseline' > ".github/workflows/$name.yml"
+          done
+          python3 -W error::ResourceWarning -m unittest discover -s scripts/ce_merge/tests -v

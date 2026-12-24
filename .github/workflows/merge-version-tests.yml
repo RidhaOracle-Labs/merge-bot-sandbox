@@ -1,0 +1,48 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+name: Merge Version Tests
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
+      candidate:
+        required: true
+        type: string
+      base:
+        required: true
+        type: string
+      tree:
+        required: true
+        type: string
+      suites:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ inputs.artifact }}
+          merge-multiple: true
+          path: pipeline
+      - name: Validate the exact synthetic candidate
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          TREE: ${{ inputs.tree }}
+        run: |
+          git fetch pipeline/candidates.bundle refs/ce-candidates/0
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
+          test "$(git diff --name-only HEAD FETCH_HEAD)" = authorization.txt
+          test "$(git show FETCH_HEAD:authorization.txt)" = "Synthetic authorization test"
