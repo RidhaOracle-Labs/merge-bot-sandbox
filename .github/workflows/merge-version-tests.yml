@@ -50,6 +50,11 @@ jobs:
           test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
           test "$(git rev-parse FETCH_HEAD^1)" = "$(git rev-parse HEAD)"
           test "$(git diff --name-only HEAD FETCH_HEAD)" = forward-test.txt
-          test "$(git show FETCH_HEAD:forward-test.txt)" = "Synthetic forward merge from 8.4"
+          case "$VERSION" in
+            8.4) expected="8.4 fix" ;;
+            9.7|trunk) expected="8.4 fix with 9.7 compatibility" ;;
+            *) exit 1 ;;
+          esac
+          test "$(git show FETCH_HEAD:forward-test.txt)" = "$expected"
           test "$(git show FETCH_HEAD:version.txt)" = "$VERSION"
           echo "Validated $VERSION $CANDIDATE $TREE"
