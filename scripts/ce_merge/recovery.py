@@ -9,20 +9,18 @@ from .policy import Blocked, load
 
 
 def record_recovery(graph, github, number, index, steps, previous, resolutions,
-                    directory, *, paths=None, resolution_parents=None, requested=False):
+                    directory, *, paths=None, resolution_parents=None):
     step = steps[index]
     branch, base = step['branch'], step['base_sha']
     resolution = resolutions.get(branch)
-    if requested:
-        message = f'Forward merge candidate prepared for {branch}'
-    elif paths is not None:
+    if paths is not None:
         message = f'Conflict in {branch}'
     else:
         message = f'Resolution PR #{resolution["number"]} has different parents for {branch}'
     report = dict(pr=number, branch=branch, base=base, incoming=previous, message=message,
                   paths=list((paths or ())[:50]), ref=None, prerequisites=[],
                   resolution=resolution['number'] if resolution else None,
-                  actual_parents=resolution_parents, requested=requested)
+                  actual_parents=resolution_parents)
     if index:
         graph.export_candidates(steps[:index], directory / 'conflict.bundle')
         report['ref'] = f'refs/ce-candidates/{index - 1}'
@@ -33,11 +31,8 @@ def record_recovery(graph, github, number, index, steps, previous, resolutions,
 
 
 def details(report):
-    headline = report['message']
-    if not report['requested']:
-        headline = f'Integration blocked. {headline}'
     lines = [
-        f'**{headline}.**',
+        f"**Integration blocked. {report['message']}.**",
         '',
         f"- Destination tip (first parent): `{report['base']}`",
         f"- Incoming commit (second parent): `{report['incoming']}`",
@@ -64,8 +59,7 @@ def details(report):
 def retry_command(command, report):
     tokens = command.split()[1:]
     prs = [token for token in tokens if token.startswith('#')]
-    reached_preview = f"--prepare-forward={report['branch']}"
-    options = [token for token in tokens if not token.startswith('#') and token != reached_preview]
+    options = [token for token in tokens if not token.startswith('#')]
     if report['ref']:
         replaced = f"#{report['resolution']}"
         if replaced in prs:

@@ -54,15 +54,10 @@ def authorize(github, policy, event):
     body = comment['body'].strip()
     command = re.fullmatch(
         r'/integrate((?: #[1-9][0-9]{0,9})*)'
-        r'((?: --(?:prepare-forward=[A-Za-z0-9._/-]+|'
-        r'null-merge=[A-Za-z0-9._/-]+(?:,[A-Za-z0-9._/-]+)*)){0,2})', body)
-    require(command, 'Use /integrate [#<resolution-PR> ...] [--prepare-forward=<branch>] '
-            '[--null-merge=<branch>,...] on the original PR')
+        r'(?: --null-merge=([A-Za-z0-9._/-]+(?:,[A-Za-z0-9._/-]+)*))?', body)
+    require(command, 'Use /integrate [#<resolution-PR> ...] [--null-merge=<branch>,...] on the original PR')
     resolutions = [int(word[1:]) for word in command[1].split()]
-    options = command[2].split()
-    values = dict(option.split('=', 1) for option in options)
-    require(len(values) == len(options), 'Each integration option may appear only once')
-    null_merge = tuple(values['--null-merge'].split(',')) if '--null-merge' in values else ()
+    null_merge = tuple(command[2].split(',')) if command[2] else ()
     require(len(set(null_merge)) == len(null_merge), 'Null-merge targets must be distinct')
     require(len(resolutions) < len(policy['branches']) and len(set(resolutions)) == len(resolutions),
             'Specify at most one resolution PR per forward merge')
@@ -73,8 +68,7 @@ def authorize(github, policy, event):
     require(live['issue_url'].endswith(f'/repos/{policy["repository"]}/issues/{event["issue"]["number"]}'),
             'Wrong PR comment')
     require(github.can_integrate(live['user']['login']), 'Only a collaborator with Write, Maintain, or Admin access may integrate')
-    return (int(event['issue']['number']), live['user']['login'], resolutions,
-            values.get('--prepare-forward'), null_merge)
+    return int(event['issue']['number']), live['user']['login'], resolutions, null_merge
 
 
 def reviewed_resolution(github, policy, number):
@@ -88,8 +82,7 @@ def reviewed_resolution(github, policy, number):
                 identity=authorization_identity(pr))
 
 
-def build_candidates(graph, github, number, head, steps, resolutions, directory,
-                     prepare_forward, null_merge):
+def build_candidates(graph, github, number, head, steps, resolutions, directory, null_merge):
     previous = head
     for index, step in enumerate(steps):
         branch, base = step['branch'], step['base_sha']
@@ -111,9 +104,6 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory,
             except MergeConflict as conflict:
                 raise record_recovery(graph, github, number, index, steps, previous, resolutions,
                                       directory, paths=conflict.paths, resolution_parents=parents) from None
-            if branch == prepare_forward:
-                raise record_recovery(graph, github, number, index, steps, previous, resolutions,
-                                      directory, requested=True)
             if resolution:
                 raise record_recovery(graph, github, number, index, steps, previous, resolutions,
                                       directory, resolution_parents=parents)
@@ -124,7 +114,7 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory,
 
 
 def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
-            prepare_forward=None, null_merge=()):
+            null_merge=()):
     pr = source(github, policy, number)
     chain = policy['branches']
     affected = chain[chain.index(pr['base']['ref']):]
@@ -135,13 +125,10 @@ def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
         require(branch in affected[1:] and branch not in resolutions,
                 f'Resolution PR #{resolution_number} must target a distinct later branch')
         resolutions[branch] = resolution
-    if prepare_forward is not None:
-        require(prepare_forward in affected[1:] and prepare_forward not in resolutions,
-                '--prepare-forward must target a later branch without a supplied resolution PR')
     require(len(null_merge) == len(set(null_merge)) and set(null_merge) <= set(affected[1:]),
             '--null-merge must name distinct later branches')
-    require(not set(null_merge).intersection(resolutions) and prepare_forward not in null_merge,
-            '--null-merge cannot target a branch with a resolution PR or --prepare-forward')
+    require(not set(null_merge).intersection(resolutions),
+            '--null-merge cannot target a branch with a resolution PR')
     pr_heads = {number: pr['head']['sha']}
     pr_heads.update((resolution['number'], resolution['head']) for resolution in resolutions.values())
     with PublicGraph(policy) as graph:
@@ -157,8 +144,7 @@ def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
         for lower, higher in zip(affected, affected[1:]):
             require(graph.ancestor(heads[lower], heads[higher]), 'Version branches need forward merging first')
         steps = [{'branch': b, 'base_sha': heads[b]} for b in affected]
-        build_candidates(graph, github, number, pr['head']['sha'], steps, resolutions, directory,
-                         prepare_forward, null_merge)
+        build_candidates(graph, github, number, pr['head']['sha'], steps, resolutions, directory, null_merge)
         require(steps[0]['tree'] != graph.tree(steps[0]['base_sha']), 'Source has no changes')
         graph.export_candidates(steps, directory / 'candidates.bundle')
     for step in steps:
@@ -249,12 +235,12 @@ def main():
                f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     if args.phase == 'prepare':
-        number, actor, resolutions, prepare_forward, null_merge = authorize(github, policy, event)
+        number, actor, resolutions, null_merge = authorize(github, policy, event)
         github.announce_start(number, int(event['comment']['id']), run_url)
         directory.mkdir(parents=True, exist_ok=True)
         try:
             steps = prepare(github, policy, number, directory, actor, resolutions,
-                            prepare_forward=prepare_forward, null_merge=null_merge)
+                            null_merge=null_merge)
         except Blocked as error:
             if not (directory / 'recovery.json').is_file():
                 report_blocker(github, number, 'preparation', run_url, error)
@@ -265,10 +251,10 @@ def main():
         plan = json.loads((directory / 'plan.json').read_text())
         try:
             # Re-read the command after CI. An edited or deleted request cancels publication.
-            number, actor, resolutions, forward, null_merge = authorize(github, policy, event)
-            require((number, actor, resolutions, forward, null_merge) ==
+            number, actor, resolutions, null_merge = authorize(github, policy, event)
+            require((number, actor, resolutions, null_merge) ==
                     (plan['pr'], plan['actor'], [r['number'] for r in plan['resolutions']],
-                     None, tuple(plan['null_merge'])), 'Test plan differs from integration command')
+                     tuple(plan['null_merge'])), 'Test plan differs from integration command')
             publish(github, policy, plan, directory)
         except Blocked as error:
             report_blocker(github, plan['pr'], 'publication', run_url, error)

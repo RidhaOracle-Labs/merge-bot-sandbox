@@ -238,9 +238,6 @@ class PipelineTests(unittest.TestCase):
         for targets in (('lts',), ('other',), ('trunk', 'trunk')):
             with self.subTest(targets=targets), self.assertRaisesRegex(Blocked, 'distinct later'):
                 prepare(self.api, self.policy, 1, self.directory, 'owner', null_merge=targets)
-        with self.assertRaisesRegex(Blocked, 'cannot target'):
-            prepare(self.api, self.policy, 1, self.directory, 'owner', prepare_forward='trunk',
-                    null_merge=('trunk',))
         self.resolution_pull()
         with self.assertRaisesRegex(Blocked, 'cannot target'):
             prepare(self.api, self.policy, 1, self.directory, 'owner', [2], null_merge=('innovation',))
@@ -464,20 +461,13 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('different parents', summary.call_args.args[0])
 
     def test_reviewed_forward_resolution_overrides_clean_automatic_merge(self):
-        with self.assertRaises(Blocked):
-            prepare(self.api, self.policy, 1, self.directory, 'owner', prepare_forward='innovation')
-        self.assertFalse((self.directory / 'plan.json').exists())
-        self.assertEqual(self.api.branch('lts'), self.repo.base)
-        self.repo.git('fetch', str(self.directory / 'conflict.bundle'), 'refs/ce-candidates/0')
-        incoming = self.repo.git('rev-parse', 'FETCH_HEAD')
+        incoming = self.head
         self.repo.git('checkout', '-b', 'innovation-override', self.repo.base)
         self.repo.git('merge', '--no-ff', '--no-commit', incoming)
         resolved = self.repo.commit('fix.cc', 'int innovation_fix;\n')
         self.repo.git('push', str(self.remote), f'{resolved}:refs/pull/2/head')
         self.api.add_pull(2, resolved, 'innovation', 'example/ce')
 
-        with self.assertRaisesRegex(Blocked, 'later branch without a supplied resolution PR'):
-            prepare(self.api, self.policy, 1, self.directory, 'owner', [2], prepare_forward='innovation')
         plan = self.plan(2)
         self.assertEqual(plan['steps'][1]['after'], resolved)
         publish(self.api, self.policy, plan, self.directory)
@@ -555,19 +545,17 @@ class AuthorizationTests(unittest.TestCase):
         api.repo.return_value = comment
         api.can_integrate.return_value = True
         with patch.dict(os.environ, GITHUB_REPOSITORY='example/ce'):
-            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [], None, ()))
+            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [], ()))
             event['comment']['body'] = comment['body'] = '/integrate #23'
-            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [23], None, ()))
+            self.assertEqual(authorize(api, POLICY, event), (1, 'owner', [23], ()))
             event['comment']['body'] = comment['body'] = '/integrate #23 #24'
             three_versions = dict(POLICY, branches=['lts', 'innovation', 'trunk'])
-            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23, 24], None, ()))
-            event['comment']['body'] = comment['body'] = '/integrate #23 --prepare-forward=trunk'
-            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23], 'trunk', ()))
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23, 24], ()))
             event['comment']['body'] = comment['body'] = '/integrate --null-merge=9.7,trunk'
-            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [], None, ('9.7', 'trunk')))
-            event['comment']['body'] = comment['body'] = '/integrate #23 --null-merge=9.7 --prepare-forward=trunk'
-            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23], 'trunk', ('9.7',)))
-            for invalid in ('/integrate 23', '/integrate #23 #23', '/integrate #0', '/integrate #23;',
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [], ('9.7', 'trunk')))
+            event['comment']['body'] = comment['body'] = '/integrate #23 --null-merge=9.7'
+            self.assertEqual(authorize(api, three_versions, event), (1, 'owner', [23], ('9.7',)))
+            for invalid in ('/integrate --prepare-forward=trunk', '/integrate 23', '/integrate #23 #23', '/integrate #0', '/integrate #23;',
                             '/integrate --null-merge=', '/integrate --null-merge=trunk,',
                             '/integrate --null-merge=trunk,,9.7', '/integrate --null-merge=trunk,trunk',
                             '/integrate --null-merge=trunk --null-merge=9.7'):
