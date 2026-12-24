@@ -173,10 +173,13 @@ class GitHub:
             self.repo(f"/issues/comments/{comment_id}/reactions", "POST", {"content": "rocket"})
         except (Blocked, ConnectionError) as error:
             logging.warning("Could not react to /integrate: %s", error)
-        self.repo(f"/issues/{number}/comments", "POST", {
-            "body": f"Integration started. [Follow the integration run]({run_url})\n\n"
-                    "All affected versions must pass before merging. Conflicts or moved branches stop the run."
-        })
+        try:
+            self.repo(f"/issues/{number}/comments", "POST", {
+                "body": f"Integration started. [Follow the integration run]({run_url})\n\n"
+                        "All affected versions must pass before merging. Conflicts or moved branches stop the run."
+            })
+        except (Blocked, ConnectionError) as error:
+            logging.warning("Could not post integration start: %s", error)
 
     def comment(self, pr, key, body):
         marker = f"<!-- ce-merge:{key} -->"

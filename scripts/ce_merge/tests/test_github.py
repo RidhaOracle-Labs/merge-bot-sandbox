@@ -30,6 +30,14 @@ class StartNotificationTests(unittest.TestCase):
         self.assertEqual(api.repo.call_args.args[:2], ("/issues/12/comments", "POST"))
 
 
+    def test_start_notification_failure_does_not_mask_authorization(self):
+        api = GitHub({})
+        api.repo = MagicMock(side_effect=Blocked("HTTP 403"))
+        with self.assertLogs(level="WARNING") as logs:
+            api.announce_start(12, 21, "https://github.com/org/ce/actions/runs/123")
+        self.assertIn("Could not post integration start", logs.output[-1])
+
+
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.pr = {"number": 12, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40},
