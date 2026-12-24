@@ -1,11 +1,11 @@
-name: Integration authentication
+name: Publish pinned synthetic PR
 on:
   issue_comment:
     types: [created]
 permissions: {}
 jobs:
   publish:
-    if: github.event.issue.pull_request && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
+    if: github.event.issue.pull_request && github.event.issue.number == 1 && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     environment: publish-test
@@ -16,7 +16,7 @@ jobs:
         id: app
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
-          permission-contents: read
+          permission-contents: write
       - name: Verify installation scope
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -24,3 +24,20 @@ jobs:
           set -eu
           test "$(gh api installation/repositories --jq '.total_count')" = 1
           test "$(gh api installation/repositories --jq '.repositories[0].full_name')" = "$GITHUB_REPOSITORY"
+      - name: Merge only the reviewed synthetic commit into trunk
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          EXPECTED: 78528463e687fc6557b7b92f7012f4c9c1a10a73
+        run: |
+          set -eu
+          test "$GITHUB_REF" = refs/heads/trunk
+          git init --bare trial.git
+          cd trial.git
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch origin refs/heads/trunk refs/pull/1/head:refs/heads/candidate
+          test "$(git rev-parse candidate)" = "$EXPECTED"
+          test "$(git rev-parse origin/trunk)" = "$GITHUB_SHA"
+          if git merge-base --is-ancestor "$EXPECTED" "$GITHUB_SHA"; then exit 1; fi
+          git -c user.name='ridhaoracle-labs-merge-trial[bot]' -c user.email='ridhaoracle-labs-merge-trial[bot]@users.noreply.github.com' commit-tree "$(git merge-tree --write-tree "$GITHUB_SHA" "$EXPECTED")" -p "$GITHUB_SHA" -p "$EXPECTED" -m "Merge synthetic PR #1" > result
+          gh auth setup-git
+          git push origin "$(cat result):refs/heads/trunk"

@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   publish:
-    if: github.event.issue.pull_request && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
+    if: github.event.issue.pull_request && github.event.issue.number == 1 && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     environment: publish-test
@@ -16,6 +16,6 @@ jobs:
         id: app
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
-          permission-contents: read
+          permission-contents: write
       - name: Fail if the control received a token
         run: exit 1
