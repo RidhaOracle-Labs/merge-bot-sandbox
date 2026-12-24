@@ -1,0 +1,21 @@
+name: Separate workflow (expect policy denial)
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  publish:
+    if: github.event.issue.pull_request && github.event.comment.body == '/integrate' && github.event.sender.id == 91072007
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: publish-test
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          permission-contents: read
+      - name: Fail if the control received a token
+        run: exit 1
