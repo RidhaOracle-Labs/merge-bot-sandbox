@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.base }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -38,11 +39,17 @@ jobs:
           path: pipeline
       - name: Validate the exact synthetic candidate
         env:
+          VERSION: ${{ inputs.branch }}
           CANDIDATE: ${{ inputs.candidate }}
           TREE: ${{ inputs.tree }}
         run: |
-          git fetch pipeline/candidates.bundle refs/ce-candidates/0
+          set -euo pipefail
+          index=$(jq -er --arg branch "$VERSION" '.steps | map(.branch) | index($branch)' pipeline/plan.json)
+          git fetch pipeline/candidates.bundle "refs/ce-candidates/$index"
           test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
-          test "$(git diff --name-only HEAD FETCH_HEAD)" = authorization.txt
-          test "$(git show FETCH_HEAD:authorization.txt)" = "Synthetic authorization test"
+          test "$(git rev-parse FETCH_HEAD^1)" = "$(git rev-parse HEAD)"
+          test "$(git diff --name-only HEAD FETCH_HEAD)" = forward-test.txt
+          test "$(git show FETCH_HEAD:forward-test.txt)" = "Synthetic forward merge from 8.4"
+          test "$(git show FETCH_HEAD:version.txt)" = "$VERSION"
+          echo "Validated $VERSION $CANDIDATE $TREE"

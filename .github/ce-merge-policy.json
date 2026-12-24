@@ -1,6 +1,9 @@
 {
   "repository": "RidhaOracle-Labs/merge-bot-sandbox",
   "branches": [
+    "8.0",
+    "8.4",
+    "9.7",
     "trunk"
   ],
   "oca_label": "Sandbox OCA Verified",
