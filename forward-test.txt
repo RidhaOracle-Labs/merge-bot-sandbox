@@ -1,1 +1,1 @@
-8.4 revised fix with 9.7 compatibility
+8.4 linked fix with 9.7 compatibility
