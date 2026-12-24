@@ -126,14 +126,53 @@ class PipelineTests(unittest.TestCase):
     def test_publish_updates_all_three_branches_to_the_tested_commits(self):
         plan = self.plan()
         publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch(plan['steps'][0]['branch']), self.head)
         previous = self.head
-        for step in plan['steps']:
+        for step in plan['steps'][1:]:
             actual = self.api.branch(step['branch'])
             self.assertEqual(actual, step['after'])
             self.assertEqual(self.remote_git('show', '-s', '--format=%P', actual).split(),
                              [self.repo.base, previous])
             self.assertEqual(self.remote_git('rev-parse', actual + '^{tree}'), step['tree'])
             previous = actual
+
+    def test_multi_commit_pr_fast_forwards_only_the_source(self):
+        head = self.repo.commit('second.cc', 'int second;\n')
+        self.repo.git('push', str(self.remote), f'{head}:refs/pull/1/head')
+        self.api.pulls[1]['head']['sha'] = head
+        plan = self.plan()
+        self.assertEqual(plan['steps'][0]['after'], head)
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('lts'), head)
+        self.assertEqual(self.remote_git('show', '-s', '--format=%P', 'innovation').split(),
+                         [self.repo.base, head])
+
+    def test_diverged_source_still_creates_a_merge(self):
+        self.repo.git('checkout', 'lts')
+        tip = self.repo.commit('other.cc', 'int other;\n')
+        for branch in self.policy['branches']:
+            self.repo.git('push', str(self.remote), f'{tip}:refs/heads/{branch}')
+        plan = self.plan()
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.remote_git('show', '-s', '--format=%P', 'lts').split(),
+                         [tip, self.head])
+
+    def test_proactive_resolution_uses_reviewed_source_head_without_bundle(self):
+        self.repo.git('checkout', 'innovation')
+        target = self.repo.commit('fix.cc', 'later branch change\n')
+        self.repo.git('push', str(self.remote), f'{target}:innovation', f'{target}:trunk')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.repo.git('merge', '--no-ff', '--no-commit', self.head)
+        resolved = self.repo.commit('fix.cc', 'int combined;\n')
+        self.repo.git('push', str(self.remote), f'{resolved}:refs/pull/2/head')
+        self.api.add_pull(2, resolved, 'innovation', 'example/ce')
+        plan = self.plan(2)
+        self.assertFalse((self.directory / 'conflict.bundle').exists())
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('lts'), self.head)
+        self.assertEqual(self.api.branch('innovation'), resolved)
+        self.assertEqual(self.remote_git('show', '-s', '--format=%P', 'trunk').split(),
+                         [target, resolved])
 
     def use_deployment_policy(self, target):
         root = Path(__file__).resolve().parents[3]
@@ -150,8 +189,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([s['branch'] for s in plan['steps']], self.policy['branches'])
         self.assertEqual(plan['steps'][0]['suites'], self.policy['ci_suites']['8.0'])
         publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch(plan['steps'][0]['branch']), self.head)
         previous = self.head
-        for step in plan['steps']:
+        for step in plan['steps'][1:]:
             actual = self.api.branch(step['branch'])
             self.assertEqual(actual, step['after'])
             self.assertEqual(self.remote_git('rev-parse', actual + '^2'), previous)
@@ -187,7 +227,7 @@ class PipelineTests(unittest.TestCase):
             actual = self.api.branch(branch)
             self.assertEqual(actual, step['after'])
             self.assertEqual(self.remote_git('show', '-s', '--format=%P', actual).split(),
-                             [original, previous])
+                             [original] if branch == '8.4' else [original, previous])
             self.assertEqual(self.remote_git('show', f'{branch}:fix.cc'), contents)
             if branch != '8.4':
                 self.assertEqual(self.remote_git('rev-parse', actual + '^{tree}'),

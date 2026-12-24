@@ -96,7 +96,10 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory,
         resolution = resolutions.get(branch)
         graph.inspect(base, previous)
         parents = graph.parents(resolution['head']) if resolution else None
-        if branch in null_merge:
+        if index == 0 and graph.ancestor(base, head):
+            candidate = head
+            tree = graph.tree(head)
+        elif branch in null_merge:
             tree = graph.tree(base)
             candidate = graph.commit(tree, [base, previous], f'CE integration #{number}: null merge into {branch}')
         elif parents == [base, previous]:
@@ -178,10 +181,13 @@ def publish(github, policy, plan, directory):
     with PublicGraph(policy) as graph:
         graph.restore_candidates(steps, directory / 'candidates.bundle')
         previous = plan['head']
-        for step in steps:
+        for index, step in enumerate(steps):
             base, candidate = step['base_sha'], step['after']
-            require(graph.parents(candidate) == [base, previous]
-                    and graph.tree(candidate) == step['tree'],
+            if index == 0 and graph.ancestor(base, previous):
+                valid_history = candidate == previous
+            else:
+                valid_history = graph.parents(candidate) == [base, previous]
+            require(valid_history and graph.tree(candidate) == step['tree'],
                     'Candidate differs from the tested merge plan')
             if step['branch'] in null_merge:
                 require(step['tree'] == graph.tree(base), 'Null merge changed the destination tree')

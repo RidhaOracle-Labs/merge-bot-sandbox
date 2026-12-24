@@ -48,11 +48,16 @@ jobs:
           git fetch pipeline/candidates.bundle "refs/ce-candidates/$index"
           test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           test "$(git rev-parse FETCH_HEAD^{tree})" = "$TREE"
-          test "$(git rev-parse FETCH_HEAD^1)" = "$(git rev-parse HEAD)"
+          if [[ "$index" == 0 && "$CANDIDATE" == "$(jq -r .head pipeline/plan.json)" ]]; then
+            git merge-base --is-ancestor HEAD FETCH_HEAD
+          else
+            test "$(git rev-parse FETCH_HEAD^1)" = "$(git rev-parse HEAD)"
+            git rev-parse --verify FETCH_HEAD^2 >/dev/null
+          fi
           test "$(git diff --name-only HEAD FETCH_HEAD)" = forward-test.txt
           case "$VERSION" in
-            8.4) expected="8.4 fix" ;;
-            9.7|trunk) expected="8.4 fix with 9.7 compatibility" ;;
+            8.4) expected="8.4 revised fix" ;;
+            9.7|trunk) expected="8.4 revised fix with 9.7 compatibility" ;;
             *) exit 1 ;;
           esac
           test "$(git show FETCH_HEAD:forward-test.txt)" = "$expected"
