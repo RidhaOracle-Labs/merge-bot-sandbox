@@ -203,6 +203,7 @@ class ReviewTests(unittest.TestCase):
         self.pr.update(state="open", draft=False, labels=[])
         self.pr["base"].update(ref="trunk", repo={"full_name": "org/ce"})
         self.api.pull = MagicMock(return_value=self.pr)
+        self.api.resolution_source = MagicMock(return_value=None)
         self.api.comment = MagicMock()
         policy = {**self.api.policy, "branches": ["trunk"]}
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "123"}):
@@ -226,6 +227,15 @@ class IdentityAndReportingTests(unittest.TestCase):
         self.api.repo = MagicMock()
         self.api.pages = MagicMock(return_value=[])
         self.pr = {"number": 1, "head": {"sha": "a" * 40}}
+
+    def test_only_reporting_bot_can_link_a_resolution(self):
+        from scripts.ce_merge.pipeline import link_resolution
+        link_resolution(self.api, self.pr, 17)
+        body = self.api.repo.call_args.args[2]['body']
+        self.api.pages.return_value = [{'user': {'id': 99}, 'body': body}]
+        self.assertIsNone(self.api.resolution_source(1))
+        self.api.pages.return_value.append({'user': {'id': 42}, 'body': body})
+        self.assertEqual(self.api.resolution_source(1), 17)
 
     def test_publication_requires_separate_repository_scoped_installation_token(self):
         os.environ.update(GITHUB_REPOSITORY="example/ce", GH_TOKEN="report", CE_PUBLISH_TOKEN="")

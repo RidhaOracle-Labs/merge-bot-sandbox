@@ -21,6 +21,51 @@ SUITES = {
 }
 
 
+class ResolutionBlocked(Blocked):
+    """The resolution comment already explains how to retry."""
+
+
+def resolution_notice(number, original):
+    return (f'Forward resolution for #{original}. Keep this PR open. '
+            f'Use `/integrate #{number}` on #{original}, including any other required resolution PRs.')
+
+
+def link_resolution(github, pr, original):
+    github.comment(pr, 'resolution',
+                   f"<!-- source-pr:{original} -->\n{resolution_notice(pr['number'], original)}")
+
+
+def check_standalone(graph, github, policy, pr, base):
+    """Find earlier PR heads brought in by a merge, including bundled candidates."""
+    chain = policy['branches']
+    earlier = chain[:chain.index(pr['base']['ref'])]
+    if not earlier:
+        return
+    head = sha(pr['head']['sha'])
+    # Only consider commits introduced by this PR. Never match a resolution
+    # already present in the target's history, or an ordinary linear source.
+    history = graph.run('rev-list', '--parents', '--max-count=10001', head, '--not', sha(base))
+    rows = [line.split() for line in history.splitlines()]
+    require(len(rows) <= 10000, 'Candidate history exceeds inspection limit')
+    if not any(len(row) >= 3 for row in rows):
+        return
+    # Exclude the source's own first-parent line. A merge from a topic
+    # branch should not classify the topic's first-parent commits as resolutions.
+    incoming = {row[0]: row[1:] for row in rows}
+    cursor = head
+    while cursor in incoming:
+        parents = incoming.pop(cursor)
+        if not parents:
+            break
+        cursor = parents[0]
+    matches = [number for number, tip in github.earlier_pulls(earlier) if tip in incoming]
+    if not matches:
+        return
+    require(len(matches) == 1, 'Multiple earlier PRs in this merge. Integrate from the earliest source PR.')
+    link_resolution(github, pr, matches[0])
+    raise ResolutionBlocked(resolution_notice(pr['number'], matches[0]))
+
+
 def source(github, policy, number, identity=None):
     pr = github.pull(number)
     require(pr['base']['repo']['full_name'] == policy['repository'], 'Wrong repository')
@@ -28,6 +73,9 @@ def source(github, policy, number, identity=None):
     require(pr['state'] == 'open' and not pr['draft'],
             'Source PR is not in the expected state')
     require(identity is None or authorization_identity(pr) == identity, 'Source PR changed; start a new run')
+    original = github.resolution_source(number)
+    if original is not None:
+        raise ResolutionBlocked(resolution_notice(number, original))
     body = re.sub(r'<!--.*?-->', '', pr.get('body') or '', flags=re.S)
     require(not re.search(r'^\s*(?:Resolution-PR|Merge-Through|Merge-Reason|Upmerge[^:]*|Backport[^:]*):',
                           body, re.M | re.I), 'Remove obsolete merge metadata; this pipeline uses only the fixed branch chain')
@@ -109,6 +157,11 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory,
                                       directory, resolution_parents=parents)
             candidate = graph.commit(tree, [base, previous], f'CE integration #{number} into {branch}')
         graph.inspect(base, candidate)
+        if resolution:
+            linked = github.resolution_source(resolution['number'])
+            require(linked in (None, number), 'Resolution PR is linked to a different source PR')
+            if linked is None:
+                link_resolution(github, resolution, number)
         step.update(tree=tree, after=candidate)
         previous = candidate
 
@@ -141,6 +194,7 @@ def prepare(github, policy, number, directory, actor, resolution_numbers=(), *,
             require(current == expected,
                     f'PR #{pr_number} changed during preparation from {expected[:12]} '
                     f'to {current[:12]}. Review the updated PR and retry the original command.')
+        check_standalone(graph, github, policy, pr, heads[affected[0]])
         for lower, higher in zip(affected, affected[1:]):
             require(graph.ancestor(heads[lower], heads[higher]), 'Version branches need forward merging first')
         steps = [{'branch': b, 'base_sha': heads[b]} for b in affected]
@@ -166,6 +220,7 @@ def publish(github, policy, plan, directory):
     null_merge = set(plan.get('null_merge', ()))
     with PublicGraph(policy) as graph:
         graph.restore_candidates(steps, directory / 'candidates.bundle')
+        check_standalone(graph, github, policy, pr, steps[0]['base_sha'])
         previous = plan['head']
         for index, step in enumerate(steps):
             base, candidate = step['base_sha'], step['after']
@@ -182,6 +237,7 @@ def publish(github, policy, plan, directory):
         candidates = {step['branch']: step['after'] for step in steps[1:]}
         for resolution in plan['resolutions']:
             require(candidates.get(resolution['branch']) == resolution['head']
+                    and github.resolution_source(resolution['number']) in (None, plan['pr'])
                     and reviewed_resolution(github, policy, resolution['number']) == resolution,
                     f'Resolution PR #{resolution["number"]} changed; start a new run')
         require(github.can_integrate(plan['actor']), 'Integration maintainer no longer has access')
@@ -213,7 +269,7 @@ def publish(github, policy, plan, directory):
 
 
 def report_blocker(github, number, key, run_url, error):
-    if isinstance(error, OcaVerificationBlocked):
+    if isinstance(error, (OcaVerificationBlocked, ResolutionBlocked)):
         return
     try:
         github.comment({'number': number}, key,

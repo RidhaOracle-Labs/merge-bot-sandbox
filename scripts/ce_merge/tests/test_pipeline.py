@@ -66,6 +66,7 @@ class PipelineTests(unittest.TestCase):
         review = dict(user=dict(login='reviewer'), state='APPROVED', commit_id=self.head)
         responses = {
             '/issues/comments/11': comment,
+            '/issues/1/comments?per_page=100&page=1': [],
             '/pulls/1': pr,
             '/collaborators/owner/permission': dict(role_name='admin'),
             '/collaborators/reviewer/permission': dict(role_name='write'),
@@ -443,6 +444,28 @@ class PipelineTests(unittest.TestCase):
                          [incoming, resolved, third['after']])
         self.assertEqual(self.remote_git('show', '-s', '--format=%P', third['after']).split(),
                          [target, resolved])
+
+    def test_resolution_cannot_publish_independently_even_after_source_closes(self):
+        _, resolved, target = self.resolution_pull()
+        for state in ('open', 'closed'):
+            self.api.pulls[1]['state'] = state
+            with self.assertRaisesRegex(Blocked, '/integrate #2.*on #1'):
+                prepare(self.api, self.policy, 2, self.directory, 'owner')
+        self.assertEqual(self.api.branch('innovation'), target)
+        self.api.pulls[1]['state'] = 'open'
+        plan = self.plan(2)
+        publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('innovation'), resolved)
+
+    def test_resolution_discovered_during_ci_blocks_publication(self):
+        _, _, target = self.resolution_pull()
+        self.api.pulls[1]['state'] = 'closed'
+        prepare(self.api, self.policy, 2, self.directory, 'owner')
+        plan = json.loads((self.directory / 'plan.json').read_text())
+        self.api.pulls[1]['state'] = 'open'
+        with self.assertRaisesRegex(Blocked, '/integrate #2'):
+            publish(self.api, self.policy, plan, self.directory)
+        self.assertEqual(self.api.branch('innovation'), target)
 
     def test_resolution_with_wrong_parent_order_is_rejected(self):
         self.resolution_pull(reverse_parents=True)

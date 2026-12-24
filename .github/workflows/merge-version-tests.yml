@@ -56,8 +56,8 @@ jobs:
           fi
           test "$(git diff --name-only HEAD FETCH_HEAD)" = forward-test.txt
           case "$VERSION" in
-            8.4) expected="8.4 revised fix" ;;
-            9.7|trunk) expected="8.4 revised fix with 9.7 compatibility" ;;
+            8.4) expected="8.4 linked fix" ;;
+            9.7|trunk) expected="8.4 linked fix with 9.7 compatibility" ;;
             *) exit 1 ;;
           esac
           test "$(git show FETCH_HEAD:forward-test.txt)" = "$expected"

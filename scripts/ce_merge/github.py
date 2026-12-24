@@ -5,6 +5,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -180,6 +181,22 @@ class GitHub:
             })
         except (Blocked, ConnectionError) as error:
             logging.warning("Could not post integration start: %s", error)
+
+    def resolution_source(self, number):
+        """A previous association can deny standalone use, never authorize a merge."""
+        for comment in self.pages(f'/issues/{int(number)}/comments'):
+            if comment['user']['id'] != self.policy['bot_user_id']:
+                continue
+            body = comment.get('body') or ''
+            match = re.match(r'<!-- ce-merge:resolution -->\n<!-- source-pr:([1-9][0-9]{0,9}) -->', body)
+            if match:
+                return int(match[1])
+        return None
+
+    def earlier_pulls(self, branches):
+        return [(int(pr['number']), sha(pr['head']['sha']))
+                for pr in self.pages('/pulls?state=open')
+                if pr['base']['ref'] in branches]
 
     def comment(self, pr, key, body):
         marker = f"<!-- ce-merge:{key} -->"

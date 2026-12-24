@@ -52,6 +52,7 @@ class FakeGitHub:
         self.missing_review = set()
         self.requested_changes = set()
         self.checks = []
+        self.links = {}
         self.pulls = {}
         self.add_pull(1, case.head, "lts", "contributor/ce")
 
@@ -88,8 +89,16 @@ class FakeGitHub:
         self.checks.append((args, kwargs))
         return {"id": len(self.checks), "created_at": "2026-10-01T10:00:00Z"}
 
-    def comment(self, *args):
-        pass
+    def earlier_pulls(self, branches):
+        return [(n, p['head']['sha']) for n, p in self.pulls.items()
+                if p['state'] == 'open' and p['base']['ref'] in branches]
+
+    def resolution_source(self, number):
+        return self.links.get(number)
+
+    def comment(self, pr, key, body):
+        if key == 'resolution':
+            self.links[pr['number']] = int(body.split('#')[1].split('.')[0])
 
     def summary(self, *args):
         pass
